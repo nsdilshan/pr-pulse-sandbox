@@ -107,19 +107,32 @@ function Invoke-Gh([string[]]$GhArgs) {
 function Get-Json {
   param([Parameter(Mandatory = $true)][string]$Text)
   if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
-  return $Text | ConvertFrom-Json
+  # Windows PowerShell 5.1 ConvertFrom-Json fails on integers > Int32.MaxValue.
+  $safe = [regex]::Replace($Text, ':(\d{10,})', ':"$1"')
+  return $safe | ConvertFrom-Json
+}
+
+function Get-JsonArray {
+  param([AllowNull()][object]$Text)
+  if ($null -eq $Text) { return @() }
+  $raw = if ($Text -is [string]) { $Text.Trim() } else { ([string]$Text).Trim() }
+  # PS 5.1: ConvertFrom-Json '[]' returns $null; @( $null ) looks like a 1-element array.
+  if ([string]::IsNullOrWhiteSpace($raw) -or $raw -eq '[]') { return @() }
+  $parsed = Get-Json $raw
+  if ($null -eq $parsed) { return @() }
+  return @($parsed)
 }
 
 function Get-OpenScenarioPrs {
   $raw = gh pr list --repo $Script:FullName --state open --limit 100 --json number,title,headRefName,isDraft,url,author
-  $prs = @(Get-Json $raw)
-  return @($prs | Where-Object { $_.headRefName -like "$($Script:BranchPrefix)*" })
+  $prs = Get-JsonArray $raw
+  return @($prs | Where-Object { $null -ne $_ -and $_.headRefName -like "$($Script:BranchPrefix)*" })
 }
 
 function Find-PrByBranch([string]$Branch) {
   $raw = gh pr list --repo $Script:FullName --state open --head $Branch --json number,title,url,isDraft,headRefName
-  $prs = @(Get-Json $raw)
-  if ($prs.Count -gt 0) { return $prs[0] }
+  $prs = Get-JsonArray $raw
+  if ($prs.Count -gt 0 -and $null -ne $prs[0]) { return $prs[0] }
   return $null
 }
 
@@ -131,15 +144,27 @@ function Wait-WorkflowRun {
   $deadline = (Get-Date).AddSeconds($TimeoutSec)
   Start-Sleep -Seconds 3
   while ((Get-Date) -lt $deadline) {
-    $raw = gh run list --repo $Script:FullName --workflow $Workflow --limit 5 --json databaseId,status,conclusion,createdAt,event,displayTitle,headBranch
-    $runs = @(Get-Json $raw)
-    $run = $runs | Where-Object { $_.event -eq 'workflow_dispatch' } | Select-Object -First 1
+    $prevEap = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      $raw = & gh run list --repo $Script:FullName --workflow $Workflow --limit 5 --json databaseId,status,conclusion,createdAt,event,displayTitle,headBranch 2>&1 | Out-String
+    } finally {
+      $ErrorActionPreference = $prevEap
+    }
+    $runs = Get-JsonArray $raw
+    $run = $null
+    foreach ($candidate in $runs) {
+      if ($null -ne $candidate -and [string]$candidate.event -eq 'workflow_dispatch') {
+        $run = $candidate
+        break
+      }
+    }
     if ($null -eq $run) {
       Start-Sleep -Seconds 3
       continue
     }
-    if ($run.status -eq 'completed') {
-      if ($run.conclusion -ne 'success') {
+    if ([string]$run.status -eq 'completed') {
+      if ([string]$run.conclusion -ne 'success') {
         throw "Workflow '$Workflow' concluded with '$($run.conclusion)'. Inspect: gh run view $($run.databaseId) --repo $Script:FullName"
       }
       Write-Ok "Workflow '$Workflow' succeeded (run $($run.databaseId))"
@@ -159,24 +184,33 @@ function Wait-CiOnBranch {
   $deadline = (Get-Date).AddSeconds($TimeoutSec)
   Write-Host "    Waiting for CI on $Branch (expect=$Expect)..."
   while ((Get-Date) -lt $deadline) {
-    $raw = gh run list --repo $Script:FullName --branch $Branch --workflow ci.yml --limit 5 --json databaseId,status,conclusion,headSha,createdAt
-    $runs = @(Get-Json $raw)
-    if ($runs.Count -eq 0) {
+    $prevEap = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      $raw = & gh run list --repo $Script:FullName --branch $Branch --workflow ci.yml --limit 5 --json databaseId,status,conclusion,headSha,createdAt 2>&1 | Out-String
+    } finally {
+      $ErrorActionPreference = $prevEap
+    }
+    $runs = Get-JsonArray $raw
+    if ($runs.Count -eq 0 -or $null -eq $runs[0]) {
       Start-Sleep -Seconds 5
       continue
     }
     $run = $runs[0]
-    if ($run.status -ne 'completed') {
+    $runStatus = [string]$run.status
+    $runConclusion = [string]$run.conclusion
+    $runId = [string]$run.databaseId
+    if ($runStatus -ne 'completed') {
       Start-Sleep -Seconds 5
       continue
     }
-    if ($Expect -eq 'success' -and $run.conclusion -ne 'success') {
-      throw "CI on $Branch concluded '$($run.conclusion)' but success was required (run $($run.databaseId))"
+    if ($Expect -eq 'success' -and $runConclusion -ne 'success') {
+      throw "CI on $Branch concluded '$runConclusion' but success was required (run $runId)"
     }
-    if ($Expect -eq 'failure' -and $run.conclusion -eq 'success') {
-      throw "CI on $Branch succeeded but failure was required (run $($run.databaseId))"
+    if ($Expect -eq 'failure' -and $runConclusion -eq 'success') {
+      throw "CI on $Branch succeeded but failure was required (run $runId)"
     }
-    Write-Ok "CI on $Branch completed ($($run.conclusion))"
+    Write-Ok "CI on $Branch completed ($runConclusion)"
     return $run
   }
   throw "Timed out waiting for CI on $Branch after ${TimeoutSec}s"
