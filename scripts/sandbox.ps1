@@ -968,7 +968,15 @@ function Get-PrState([int]$Number) {
   # Unresolved review threads via REST review comments grouped by in_reply_to.
   $commentsRaw = gh api "repos/$Script:FullName/pulls/$Number/comments" --paginate
   $comments = Get-JsonArray $commentsRaw
-  $roots = @($comments | Where-Object { $null -ne $_ -and -not $_.in_reply_to_id })
+  $roots = @()
+  foreach ($c in $comments) {
+    if ($null -eq $c) { continue }
+    $hasReplyTo = $c.PSObject.Properties.Name -contains 'in_reply_to_id'
+    if ($hasReplyTo -and $null -ne $c.in_reply_to_id -and [string]$c.in_reply_to_id -ne '') {
+      continue
+    }
+    $roots += $c
+  }
   $unresolved = $roots.Count
 
   $mergeState = gh api "repos/$Script:FullName/pulls/$Number" --jq .mergeable_state
