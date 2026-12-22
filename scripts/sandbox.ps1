@@ -509,9 +509,21 @@ Fixture notes for PR Pulse sandbox scenarios.
 
   if (-not $SkipRuleset) {
     Write-Step 'Ensuring branch ruleset on main'
-    $existingRaw = gh api "repos/$Script:FullName/rulesets"
-    $existing = @(Get-Json $existingRaw)
-    $ruleset = $existing | Where-Object { $_.name -eq 'main-protection' } | Select-Object -First 1
+    $existingRaw = (gh api "repos/$Script:FullName/rulesets" | Out-String).Trim()
+    $existing = @()
+    if ($existingRaw -and $existingRaw -ne '[]') {
+      $parsedRulesets = Get-Json $existingRaw
+      if ($null -ne $parsedRulesets) {
+        $existing = @($parsedRulesets)
+      }
+    }
+    $ruleset = $null
+    foreach ($candidate in $existing) {
+      if ($null -ne $candidate -and $candidate.name -eq 'main-protection') {
+        $ruleset = $candidate
+        break
+      }
+    }
     $rulesetBody = @{
       name        = 'main-protection'
       target      = 'branch'
