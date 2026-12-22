@@ -69,17 +69,40 @@ function Assert-GhLogin {
 
 function Invoke-Git {
   param([Parameter(ValueFromRemainingArguments = $true)][string[]]$GitArgs)
-  & git -C $Script:RepoRoot @GitArgs
-  if ($LASTEXITCODE -ne 0) {
-    throw "git $($GitArgs -join ' ') failed with exit code $LASTEXITCODE"
+  # Write to the host stream so callers that assign function output do not capture git logs.
+  $prevEap = $ErrorActionPreference
+  $code = 0
+  try {
+    $ErrorActionPreference = 'Continue'
+    $output = & git -C $Script:RepoRoot @GitArgs 2>&1
+    $code = $LASTEXITCODE
+    foreach ($line in @($output)) {
+      Write-Host "$line"
+    }
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  if ($code -ne 0) {
+    throw "git $($GitArgs -join ' ') failed with exit code $code"
   }
 }
 
 function Invoke-Gh {
   param([Parameter(ValueFromRemainingArguments = $true)][string[]]$GhArgs)
-  & gh @GhArgs
-  if ($LASTEXITCODE -ne 0) {
-    throw "gh $($GhArgs -join ' ') failed with exit code $LASTEXITCODE"
+  $prevEap = $ErrorActionPreference
+  $code = 0
+  try {
+    $ErrorActionPreference = 'Continue'
+    $output = & gh @GhArgs 2>&1
+    $code = $LASTEXITCODE
+    foreach ($line in @($output)) {
+      Write-Host "$line"
+    }
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  if ($code -ne 0) {
+    throw "gh $($GhArgs -join ' ') failed with exit code $code"
   }
 }
 
@@ -193,12 +216,19 @@ function New-ScenarioBranch {
   )
   $branch = "$Script:BranchPrefix$Name"
   # Delete local branch if it exists
-  $local = & git -C $Script:RepoRoot branch --list $branch
+  $prevEap = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = 'Continue'
+    $local = & git -C $Script:RepoRoot branch --list $branch 2>&1 | Out-String
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
   if (-not [string]::IsNullOrWhiteSpace($local)) {
     Invoke-Git branch -D $branch
   }
   Invoke-Git checkout -B $branch $StartPoint
-  return $branch
+  # Avoid leaking any host-adjacent output into the caller's assignment.
+  Write-Output $branch
 }
 
 function Commit-All([string]$Message) {
@@ -525,11 +555,19 @@ Fixture notes for PR Pulse sandbox scenarios.
       }
     }
     # Hand-written JSON avoids PowerShell 5.1 ConvertTo-Json boolean/array quirks.
+    # RepositoryRole actor_id 5 = Admin bypass so sandbox maintainers can push tooling fixes to main.
     $json = @'
 {
   "name": "main-protection",
   "target": "branch",
   "enforcement": "active",
+  "bypass_actors": [
+    {
+      "actor_id": 5,
+      "actor_type": "RepositoryRole",
+      "bypass_mode": "always"
+    }
+  ],
   "conditions": {
     "ref_name": {
       "include": ["refs/heads/main"],
