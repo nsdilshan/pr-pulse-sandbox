@@ -1,0 +1,196 @@
+name: PR Actor
+
+# Manual workflow used by scripts/sandbox.ps1 so the GitHub Actions bot can
+# approve, request changes, leave inline review comments, or open a PR that
+# requests the human owner's review.
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Action to perform
+        required: true
+        type: choice
+        options:
+          - approve
+          - request_changes
+          - comment_threads
+          - open_review_request
+      pr_number:
+        description: Target pull request number (not used for open_review_request)
+        required: false
+        type: string
+        default: ''
+      branch:
+        description: Existing branch to open as a PR (open_review_request only)
+        required: false
+        type: string
+        default: ''
+      title:
+        description: PR title (open_review_request only)
+        required: false
+        type: string
+        default: '[scenario] Review requested — please take a look'
+      body:
+        description: PR or review body
+        required: false
+        type: string
+        default: ''
+      reviewer:
+        description: Login to request as reviewer (open_review_request)
+        required: false
+        type: string
+        default: ''
+      comment1_path:
+        description: First inline comment path
+        required: false
+        type: string
+        default: 'src/cart.js'
+      comment1_line:
+        description: First inline comment line
+        required: false
+        type: string
+        default: '104'
+      comment1_body:
+        description: First inline comment body
+        required: false
+        type: string
+        default: 'Please add a one-line JSDoc clarifying that totalCents includes tax and shipping.'
+      comment2_path:
+        description: Second inline comment path
+        required: false
+        type: string
+        default: 'src/config.js'
+      comment2_line:
+        description: Second inline comment line
+        required: false
+        type: string
+        default: '4'
+      comment2_body:
+        description: Second inline comment body
+        required: false
+        type: string
+        default: 'Consider documenting why TAX_RATE is 0.08 rather than reading it from env.'
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  act:
+    name: act
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Approve pull request
+        if: inputs.action == 'approve'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          BODY: ${{ inputs.body }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PR_NUMBER}" ]; then
+            echo "pr_number is required for approve" >&2
+            exit 1
+          fi
+          BODY_TEXT="${BODY:-LGTM — approved by PR Actor bot for PR Pulse sandbox.}"
+          gh pr review "$PR_NUMBER" --approve --body "$BODY_TEXT"
+          echo "Approved PR #$PR_NUMBER"
+
+      - name: Request changes
+        if: inputs.action == 'request_changes'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          BODY: ${{ inputs.body }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PR_NUMBER}" ]; then
+            echo "pr_number is required for request_changes" >&2
+            exit 1
+          fi
+          BODY_TEXT="${BODY:-Please update the PR description and add a changelog note before merge.}"
+          gh pr review "$PR_NUMBER" --request-changes --body "$BODY_TEXT"
+          echo "Requested changes on PR #$PR_NUMBER"
+
+      - name: Leave unresolved inline comment threads
+        if: inputs.action == 'comment_threads'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          C1_PATH: ${{ inputs.comment1_path }}
+          C1_LINE: ${{ inputs.comment1_line }}
+          C1_BODY: ${{ inputs.comment1_body }}
+          C2_PATH: ${{ inputs.comment2_path }}
+          C2_LINE: ${{ inputs.comment2_line }}
+          C2_BODY: ${{ inputs.comment2_body }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PR_NUMBER}" ]; then
+            echo "pr_number is required for comment_threads" >&2
+            exit 1
+          fi
+
+          HEAD_SHA=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
+          OWNER_REPO="${GITHUB_REPOSITORY}"
+
+          payload=$(jq -n \
+            --arg commit "$HEAD_SHA" \
+            --arg event "COMMENT" \
+            --arg c1path "$C1_PATH" \
+            --argjson c1line "$C1_LINE" \
+            --arg c1body "$C1_BODY" \
+            --arg c2path "$C2_PATH" \
+            --argjson c2line "$C2_LINE" \
+            --arg c2body "$C2_BODY" \
+            '{
+              commit_id: $commit,
+              event: $event,
+              comments: [
+                { path: $c1path, line: $c1line, side: "RIGHT", body: $c1body },
+                { path: $c2path, line: $c2line, side: "RIGHT", body: $c2body }
+              ]
+            }')
+
+          echo "$payload" | gh api \
+            --method POST \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/${OWNER_REPO}/pulls/${PR_NUMBER}/reviews" \
+            --input -
+
+          echo "Left 2 inline review comments on PR #$PR_NUMBER"
+
+      - name: Open PR and request review
+        if: inputs.action == 'open_review_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ inputs.branch }}
+          TITLE: ${{ inputs.title }}
+          BODY: ${{ inputs.body }}
+          REVIEWER: ${{ inputs.reviewer }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BRANCH}" ]; then
+            echo "branch is required for open_review_request" >&2
+            exit 1
+          fi
+          if [ -z "${REVIEWER}" ]; then
+            echo "reviewer is required for open_review_request" >&2
+            exit 1
+          fi
+
+          BODY_TEXT="${BODY:-Opened by the PR Actor bot so @${REVIEWER} can test the Review requested state in PR Pulse.}"
+          PR_URL=$(gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "$TITLE" \
+            --body "$BODY_TEXT")
+          PR_NUMBER=$(echo "$PR_URL" | grep -oE '[0-9]+$')
+          gh pr edit "$PR_NUMBER" --add-reviewer "$REVIEWER"
+          echo "Opened PR #$PR_NUMBER and requested review from @$REVIEWER"
+          echo "PR_NUMBER=$PR_NUMBER" >> "$GITHUB_STEP_SUMMARY"

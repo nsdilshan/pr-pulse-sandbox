@@ -1,0 +1,16 @@
+{
+  "name": "pr-pulse-sandbox",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sandbox repo for testing the PR Pulse tray widget against real GitHub PR states",
+  "type": "commonjs",
+  "scripts": {
+    "lint": "node scripts/lint.js",
+    "test": "node --test test/cart.test.js",
+    "build": "node scripts/build.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}
