@@ -503,7 +503,7 @@ Fixture notes for PR Pulse sandbox scenarios.
   Invoke-Gh api --method PATCH "repos/$Script:FullName" -f allow_auto_merge=true -f delete_branch_on_merge=false -f allow_squash_merge=true | Out-Null
   Write-Ok 'Enabled auto-merge (squash)'
 
-  Invoke-Gh api --method PUT "repos/$Script:FullName/actions/permissions" -f enabled=true -f allowed_actions=all | Out-Null
+  Invoke-Gh api --method PUT "repos/$Script:FullName/actions/permissions" -F enabled=true -f allowed_actions=all | Out-Null
   Invoke-Gh api --method PUT "repos/$Script:FullName/actions/permissions/workflow" -f default_workflow_permissions=write -F can_approve_pull_request_reviews=true | Out-Null
   Write-Ok 'Allowed Actions to create and approve pull requests'
 
