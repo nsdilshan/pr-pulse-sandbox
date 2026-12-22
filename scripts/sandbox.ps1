@@ -732,7 +732,12 @@ function Seed-UnresolvedComments {
 ## Scenario
 CI green with 2 unresolved bot review threads - Address (2) when AI agent is enabled.
 '@
-  Invoke-PrActor -Action comment_threads -PrNumber $pr.number
+  # Comment on docs/scenario-notes.md - always part of the PR diff for doc-only scenarios.
+  Invoke-PrActor -Action comment_threads -PrNumber $pr.number `
+    -Comment1Path 'docs/scenario-notes.md' -Comment1Line '1' `
+    -Comment1Body 'Please rename this heading to describe the sandbox purpose more clearly.' `
+    -Comment2Path 'docs/scenario-notes.md' -Comment2Line '3' `
+    -Comment2Body 'Please add a short bullet explaining how to re-seed scenarios.'
   return $pr
 }
 
@@ -748,7 +753,11 @@ function Seed-CiFailedAndComments {
 ## Scenario
 CI failed AND unresolved comments - Fix CI primary with Address comments dropdown.
 '@
-  Invoke-PrActor -Action comment_threads -PrNumber $pr.number
+  Invoke-PrActor -Action comment_threads -PrNumber $pr.number `
+    -Comment1Path 'docs/scenario-notes.md' -Comment1Line '1' `
+    -Comment1Body 'Please rename this heading to describe the sandbox purpose more clearly.' `
+    -Comment2Path 'docs/scenario-notes.md' -Comment2Line '3' `
+    -Comment2Body 'Please add a short bullet explaining how to re-seed scenarios.'
   return $pr
 }
 
