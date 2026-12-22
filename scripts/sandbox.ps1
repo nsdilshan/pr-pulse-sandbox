@@ -721,10 +721,29 @@ Conflicts with main and CI fails - Conflict pill, Fix CI disabled, Needs Attenti
 '@
 }
 
+function Add-ReviewCommentTargets {
+  # GitHub only accepts inline review comments on lines that appear in the PR diff.
+  $path = Join-Path $Script:RepoRoot 'docs\scenario-notes.md'
+  Add-Content -LiteralPath $path -Value "- review-thread-target-one"
+  Add-Content -LiteralPath $path -Value "- review-thread-target-two"
+  $lines = Get-Content -LiteralPath $path
+  $line1 = 0
+  $line2 = 0
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    if ($lines[$i] -match 'review-thread-target-one') { $line1 = $i + 1 }
+    if ($lines[$i] -match 'review-thread-target-two') { $line2 = $i + 1 }
+  }
+  if ($line1 -lt 1 -or $line2 -lt 1) {
+    throw 'Failed to locate review-thread-target lines after appending them.'
+  }
+  return @{ Line1 = [string]$line1; Line2 = [string]$line2 }
+}
+
 function Seed-UnresolvedComments {
   Checkout-MainSynced
   $branch = New-ScenarioBranch 'unresolved-comments'
   Introduce-PassingDocsChange 'unresolved-comments scenario'
+  $targets = Add-ReviewCommentTargets
   Commit-All 'docs: unresolved-comments scenario note' | Out-Null
   Push-Branch $branch
   Wait-CiOnBranch -Branch $branch -Expect success
@@ -732,12 +751,11 @@ function Seed-UnresolvedComments {
 ## Scenario
 CI green with 2 unresolved bot review threads - Address (2) when AI agent is enabled.
 '@
-  # Comment on docs/scenario-notes.md - always part of the PR diff for doc-only scenarios.
   Invoke-PrActor -Action comment_threads -PrNumber $pr.number `
-    -Comment1Path 'docs/scenario-notes.md' -Comment1Line '1' `
-    -Comment1Body 'Please rename this heading to describe the sandbox purpose more clearly.' `
-    -Comment2Path 'docs/scenario-notes.md' -Comment2Line '3' `
-    -Comment2Body 'Please add a short bullet explaining how to re-seed scenarios.'
+    -Comment1Path 'docs/scenario-notes.md' -Comment1Line $targets.Line1 `
+    -Comment1Body 'Please expand this bullet into a short explanation of the Ready scenario.' `
+    -Comment2Path 'docs/scenario-notes.md' -Comment2Line $targets.Line2 `
+    -Comment2Body 'Please expand this bullet into a short explanation of the Fix CI scenario.'
   return $pr
 }
 
@@ -746,6 +764,7 @@ function Seed-CiFailedAndComments {
   $branch = New-ScenarioBranch 'ci-failed-and-comments'
   Introduce-FailingTest
   Introduce-PassingDocsChange 'ci-failed-and-comments scenario'
+  $targets = Add-ReviewCommentTargets
   Commit-All 'test: CI failure plus review comments' | Out-Null
   Push-Branch $branch
   Wait-CiOnBranch -Branch $branch -Expect failure
@@ -754,10 +773,10 @@ function Seed-CiFailedAndComments {
 CI failed AND unresolved comments - Fix CI primary with Address comments dropdown.
 '@
   Invoke-PrActor -Action comment_threads -PrNumber $pr.number `
-    -Comment1Path 'docs/scenario-notes.md' -Comment1Line '1' `
-    -Comment1Body 'Please rename this heading to describe the sandbox purpose more clearly.' `
-    -Comment2Path 'docs/scenario-notes.md' -Comment2Line '3' `
-    -Comment2Body 'Please add a short bullet explaining how to re-seed scenarios.'
+    -Comment1Path 'docs/scenario-notes.md' -Comment1Line $targets.Line1 `
+    -Comment1Body 'Please expand this bullet into a short explanation of the Ready scenario.' `
+    -Comment2Path 'docs/scenario-notes.md' -Comment2Line $targets.Line2 `
+    -Comment2Body 'Please expand this bullet into a short explanation of the Fix CI scenario.'
   return $pr
 }
 
