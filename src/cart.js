@@ -11,6 +11,7 @@ const {
  * Intentional bugs are introduced on scenario branches so the AI agent has
  * real failing tests / review comments to address.
  */
+// BEHIND_MARKER: behind-branch
 class Cart {
   constructor() {
     /** @type {Map<string, { id: string, name: string, unitPriceCents: number, qty: number }>} */
