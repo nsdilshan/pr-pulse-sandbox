@@ -931,51 +931,57 @@ function Invoke-Seed {
 
 # ---------- status ----------
 
-function Get-PrGraphQlState([int]$Number) {
-  $query = @'
-query($owner:String!, $repo:String!, $number:Int!) {
-  repository(owner:$owner, name:$repo) {
-    pullRequest(number:$number) {
-      number
-      title
-      isDraft
-      mergeable
-      mergeStateStatus
-      reviewDecision
-      updatedAt
-      author { login }
-      reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) {
-        nodes { state author { login } }
-      }
-      reviewThreads(first: 50) {
-        totalCount
-        nodes { isResolved }
-      }
-      commits(last: 1) {
-        nodes {
-          commit {
-            oid
-            statusCheckRollup { state }
-            status { state contexts { state context } }
-          }
-        }
-      }
+function Get-CheckRollupFromStatusChecks($statusCheckRollup) {
+  if ($null -eq $statusCheckRollup) { return $null }
+  $items = @($statusCheckRollup)
+  if ($items.Count -eq 0) { return $null }
+  $states = @()
+  foreach ($item in $items) {
+    if ($null -eq $item) { continue }
+    if ($item.PSObject.Properties.Name -contains 'state' -and $item.state) {
+      $states += [string]$item.state
+    } elseif ($item.PSObject.Properties.Name -contains 'conclusion' -and $item.conclusion) {
+      $states += [string]$item.conclusion
+    } elseif ($item.PSObject.Properties.Name -contains 'status' -and $item.status -and $item.status -ne 'COMPLETED') {
+      $states += 'PENDING'
     }
   }
+  if ($states.Count -eq 0) { return $null }
+  $upper = @($states | ForEach-Object { $_.ToUpperInvariant() })
+  if ($upper -contains 'FAILURE' -or $upper -contains 'ERROR' -or $upper -contains 'CANCELLED' -or $upper -contains 'TIMED_OUT') {
+    return 'FAILURE'
+  }
+  if ($upper -contains 'PENDING' -or $upper -contains 'EXPECTED' -or $upper -contains 'QUEUED' -or $upper -contains 'IN_PROGRESS') {
+    return 'PENDING'
+  }
+  if ($upper -contains 'SUCCESS' -or $upper -contains 'NEUTRAL' -or $upper -contains 'SKIPPED') {
+    return 'SUCCESS'
+  }
+  return $upper[0]
 }
-'@
-  $tmpQ = [System.IO.Path]::GetTempFileName()
-  $tmpV = [System.IO.Path]::GetTempFileName()
-  try {
-    Set-Content -LiteralPath $tmpQ -Value $query -Encoding utf8
-    $vars = @{ owner = $Owner; repo = $Repo; number = $Number } | ConvertTo-Json -Compress
-    Set-Content -LiteralPath $tmpV -Value $vars -Encoding utf8
-    $raw = gh api graphql -F "query=@$tmpQ" -F "variables=@$tmpV"
-    if ($LASTEXITCODE -ne 0) { throw "graphql query failed for PR #$Number" }
-    $parsed = Get-Json $raw
-    return $parsed.data.repository.pullRequest
-  } finally {
-    Remove-Item -LiteralPath $tmpQ, $tmpV -Force -ErrorAction SilentlyContinue
+
+function Get-PrState([int]$Number) {
+  $raw = gh pr view $Number --repo $Script:FullName --json number,title,isDraft,mergeable,reviewDecision,statusCheckRollup,author,reviews,url
+  if ($LASTEXITCODE -ne 0) { throw "gh pr view failed for #$Number" }
+  $pr = Get-Json $raw
+
+  # Unresolved review threads via REST review comments grouped by in_reply_to.
+  $commentsRaw = gh api "repos/$Script:FullName/pulls/$Number/comments" --paginate
+  $comments = Get-JsonArray $commentsRaw
+  $roots = @($comments | Where-Object { $null -ne $_ -and -not $_.in_reply_to_id })
+  $unresolved = $roots.Count
+
+  $mergeState = gh api "repos/$Script:FullName/pulls/$Number" --jq .mergeable_state
+  return [pscustomobject]@{
+    number           = $pr.number
+    title            = $pr.title
+    isDraft          = [bool]$pr.isDraft
+    mergeable        = [string]$pr.mergeable
+    mergeStateStatus = [string]$mergeState
+    reviewDecision   = [string]$pr.reviewDecision
+    authorLogin      = [string]$pr.author.login
+    rollup           = Get-CheckRollupFromStatusChecks $pr.statusCheckRollup
+    unresolved       = [int]$unresolved
   }
 }
 
@@ -997,15 +1003,9 @@ function Invoke-Status {
       continue
     }
 
-    $pr = Get-PrGraphQlState -Number ([int]$prMeta.number)
-    $rollup = $null
-    if ($pr.commits.nodes -and $pr.commits.nodes.Count -gt 0 -and $pr.commits.nodes[0].commit.statusCheckRollup) {
-      $rollup = $pr.commits.nodes[0].commit.statusCheckRollup.state
-    }
-    $unresolved = 0
-    if ($pr.reviewThreads -and $pr.reviewThreads.nodes) {
-      $unresolved = @($pr.reviewThreads.nodes | Where-Object { $_.isResolved -eq $false }).Count
-    }
+    $pr = Get-PrState -Number ([int]$prMeta.number)
+    $rollup = $pr.rollup
+    $unresolved = $pr.unresolved
     $review = $pr.reviewDecision
     if ([string]::IsNullOrWhiteSpace($review)) { $review = 'NONE' }
 
@@ -1050,20 +1050,20 @@ function Invoke-Status {
     }
 
     if ($def.Id -eq 'conflict') {
-      if ($pr.mergeable -ne 'CONFLICTING' -and $pr.mergeStateStatus -ne 'DIRTY') {
-        $ok = $false; $problems += "mergeable=$($pr.mergeable)/$($pr.mergeStateStatus) (want CONFLICTING)"
+      # gh mergeable: CONFLICTING | MERGEABLE | UNKNOWN ; mergeable_state: dirty|clean|...
+      if ($pr.mergeable -ne 'CONFLICTING' -and $pr.mergeStateStatus -ne 'dirty') {
+        $ok = $false; $problems += "mergeable=$($pr.mergeable)/$($pr.mergeStateStatus) (want CONFLICTING/dirty)"
       }
     }
 
     if ($def.Id -eq 'behind-main') {
-      if ($pr.mergeStateStatus -ne 'BEHIND' -and $pr.mergeStateStatus -ne 'UNSTABLE' -and $pr.mergeStateStatus -ne 'BLOCKED') {
-        # BEHIND is ideal; UNSTABLE/BLOCKED can appear when checks fail / reviews required
-        Write-WarnLine "$($def.Id): mergeStateStatus=$($pr.mergeStateStatus) (prefer BEHIND)"
+      if ($pr.mergeStateStatus -ne 'behind' -and $pr.mergeStateStatus -ne 'unstable' -and $pr.mergeStateStatus -ne 'blocked') {
+        Write-WarnLine "$($def.Id): mergeStateStatus=$($pr.mergeStateStatus) (prefer behind)"
       }
     }
 
     if ($def.Id -eq 'review-requested') {
-      if ($pr.author.login -eq $Script:ExpectedLogin) {
+      if ($pr.authorLogin -eq $Script:ExpectedLogin) {
         $ok = $false; $problems += 'author should be the Actions bot, not you'
       }
     }
