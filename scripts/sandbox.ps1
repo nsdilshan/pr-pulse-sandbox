@@ -424,15 +424,14 @@ function Set-CommitStatus {
     [Parameter(Mandatory = $true)][ValidateSet('pending', 'success', 'failure', 'error')][string]$State,
     [string]$Description = 'Sandbox hold status for PR Pulse Running scenario'
   )
-  $body = @{
-    state       = $State
-    context     = $Script:HoldContext
-    description = $Description
-  } | ConvertTo-Json -Compress
+  # Escape description for JSON; avoid ConvertTo-Json / UTF-8 BOM issues on PS 5.1.
+  $escaped = $Description.Replace('\', '\\').Replace('"', '\"')
+  $body = "{{`"state`":`"{0}`",`"context`":`"{1}`",`"description`":`"{2}`"}}" -f $State, $Script:HoldContext, $escaped
 
   $tmp = [System.IO.Path]::GetTempFileName()
   try {
-    Set-Content -LiteralPath $tmp -Value $body -Encoding utf8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($tmp, $body, $utf8NoBom)
     Invoke-Gh @('api', '--method', 'POST', "repos/$Script:FullName/statuses/$Sha", '--input', $tmp)
   } finally {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
