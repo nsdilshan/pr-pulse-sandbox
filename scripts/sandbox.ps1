@@ -107,19 +107,33 @@ function Invoke-Gh([string[]]$GhArgs) {
 function Get-Json {
   param([Parameter(Mandatory = $true)][string]$Text)
   if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
-  return $Text | ConvertFrom-Json
+  # Windows PowerShell 5.1 ConvertFrom-Json fails on integers > Int32.MaxValue.
+  $safe = [regex]::Replace($Text, ':(\d{10,})', ':"$1"')
+  return $safe | ConvertFrom-Json
+}
+
+function Get-JsonArray {
+  param([AllowNull()][object]$Text)
+  if ($null -eq $Text) { return , @() }
+  $raw = if ($Text -is [string]) { $Text.Trim() } else { ([string]$Text).Trim() }
+  # PS 5.1: ConvertFrom-Json '[]' returns $null; @( $null ) looks like a 1-element array.
+  if ([string]::IsNullOrWhiteSpace($raw) -or $raw -eq '[]') { return , @() }
+  $parsed = Get-Json $raw
+  if ($null -eq $parsed) { return , @() }
+  # Unary comma prevents PowerShell from unrolling a single-element array on return.
+  return , @($parsed)
 }
 
 function Get-OpenScenarioPrs {
   $raw = gh pr list --repo $Script:FullName --state open --limit 100 --json number,title,headRefName,isDraft,url,author
-  $prs = @(Get-Json $raw)
-  return @($prs | Where-Object { $_.headRefName -like "$($Script:BranchPrefix)*" })
+  $prs = Get-JsonArray $raw
+  return @($prs | Where-Object { $null -ne $_ -and $_.headRefName -like "$($Script:BranchPrefix)*" })
 }
 
 function Find-PrByBranch([string]$Branch) {
   $raw = gh pr list --repo $Script:FullName --state open --head $Branch --json number,title,url,isDraft,headRefName
-  $prs = @(Get-Json $raw)
-  if ($prs.Count -gt 0) { return $prs[0] }
+  $prs = Get-JsonArray $raw
+  if ($prs.Count -gt 0 -and $null -ne $prs[0]) { return $prs[0] }
   return $null
 }
 
@@ -131,15 +145,27 @@ function Wait-WorkflowRun {
   $deadline = (Get-Date).AddSeconds($TimeoutSec)
   Start-Sleep -Seconds 3
   while ((Get-Date) -lt $deadline) {
-    $raw = gh run list --repo $Script:FullName --workflow $Workflow --limit 5 --json databaseId,status,conclusion,createdAt,event,displayTitle,headBranch
-    $runs = @(Get-Json $raw)
-    $run = $runs | Where-Object { $_.event -eq 'workflow_dispatch' } | Select-Object -First 1
+    $prevEap = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      $raw = & gh run list --repo $Script:FullName --workflow $Workflow --limit 5 --json databaseId,status,conclusion,createdAt,event,displayTitle,headBranch 2>&1 | Out-String
+    } finally {
+      $ErrorActionPreference = $prevEap
+    }
+    $runs = Get-JsonArray $raw
+    $run = $null
+    foreach ($candidate in $runs) {
+      if ($null -ne $candidate -and [string]$candidate.event -eq 'workflow_dispatch') {
+        $run = $candidate
+        break
+      }
+    }
     if ($null -eq $run) {
       Start-Sleep -Seconds 3
       continue
     }
-    if ($run.status -eq 'completed') {
-      if ($run.conclusion -ne 'success') {
+    if ([string]$run.status -eq 'completed') {
+      if ([string]$run.conclusion -ne 'success') {
         throw "Workflow '$Workflow' concluded with '$($run.conclusion)'. Inspect: gh run view $($run.databaseId) --repo $Script:FullName"
       }
       Write-Ok "Workflow '$Workflow' succeeded (run $($run.databaseId))"
@@ -159,24 +185,33 @@ function Wait-CiOnBranch {
   $deadline = (Get-Date).AddSeconds($TimeoutSec)
   Write-Host "    Waiting for CI on $Branch (expect=$Expect)..."
   while ((Get-Date) -lt $deadline) {
-    $raw = gh run list --repo $Script:FullName --branch $Branch --workflow ci.yml --limit 5 --json databaseId,status,conclusion,headSha,createdAt
-    $runs = @(Get-Json $raw)
-    if ($runs.Count -eq 0) {
+    $prevEap = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      $raw = & gh run list --repo $Script:FullName --branch $Branch --workflow ci.yml --limit 5 --json databaseId,status,conclusion,headSha,createdAt 2>&1 | Out-String
+    } finally {
+      $ErrorActionPreference = $prevEap
+    }
+    $runs = Get-JsonArray $raw
+    if ($runs.Count -eq 0 -or $null -eq $runs[0]) {
       Start-Sleep -Seconds 5
       continue
     }
     $run = $runs[0]
-    if ($run.status -ne 'completed') {
+    $runStatus = [string]$run.status
+    $runConclusion = [string]$run.conclusion
+    $runId = [string]$run.databaseId
+    if ($runStatus -ne 'completed') {
       Start-Sleep -Seconds 5
       continue
     }
-    if ($Expect -eq 'success' -and $run.conclusion -ne 'success') {
-      throw "CI on $Branch concluded '$($run.conclusion)' but success was required (run $($run.databaseId))"
+    if ($Expect -eq 'success' -and $runConclusion -ne 'success') {
+      throw "CI on $Branch concluded '$runConclusion' but success was required (run $runId)"
     }
-    if ($Expect -eq 'failure' -and $run.conclusion -eq 'success') {
-      throw "CI on $Branch succeeded but failure was required (run $($run.databaseId))"
+    if ($Expect -eq 'failure' -and $runConclusion -eq 'success') {
+      throw "CI on $Branch succeeded but failure was required (run $runId)"
     }
-    Write-Ok "CI on $Branch completed ($($run.conclusion))"
+    Write-Ok "CI on $Branch completed ($runConclusion)"
     return $run
   }
   throw "Timed out waiting for CI on $Branch after ${TimeoutSec}s"
@@ -389,15 +424,14 @@ function Set-CommitStatus {
     [Parameter(Mandatory = $true)][ValidateSet('pending', 'success', 'failure', 'error')][string]$State,
     [string]$Description = 'Sandbox hold status for PR Pulse Running scenario'
   )
-  $body = @{
-    state       = $State
-    context     = $Script:HoldContext
-    description = $Description
-  } | ConvertTo-Json -Compress
+  # Escape description for JSON; avoid ConvertTo-Json / UTF-8 BOM issues on PS 5.1.
+  $escaped = $Description.Replace('\', '\\').Replace('"', '\"')
+  $body = "{{`"state`":`"{0}`",`"context`":`"{1}`",`"description`":`"{2}`"}}" -f $State, $Script:HoldContext, $escaped
 
   $tmp = [System.IO.Path]::GetTempFileName()
   try {
-    Set-Content -LiteralPath $tmp -Value $body -Encoding utf8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($tmp, $body, $utf8NoBom)
     Invoke-Gh @('api', '--method', 'POST', "repos/$Script:FullName/statuses/$Sha", '--input', $tmp)
   } finally {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
@@ -686,10 +720,29 @@ Conflicts with main and CI fails - Conflict pill, Fix CI disabled, Needs Attenti
 '@
 }
 
+function Add-ReviewCommentTargets {
+  # GitHub only accepts inline review comments on lines that appear in the PR diff.
+  $path = Join-Path $Script:RepoRoot 'docs\scenario-notes.md'
+  Add-Content -LiteralPath $path -Value "- review-thread-target-one"
+  Add-Content -LiteralPath $path -Value "- review-thread-target-two"
+  $lines = Get-Content -LiteralPath $path
+  $line1 = 0
+  $line2 = 0
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    if ($lines[$i] -match 'review-thread-target-one') { $line1 = $i + 1 }
+    if ($lines[$i] -match 'review-thread-target-two') { $line2 = $i + 1 }
+  }
+  if ($line1 -lt 1 -or $line2 -lt 1) {
+    throw 'Failed to locate review-thread-target lines after appending them.'
+  }
+  return @{ Line1 = [string]$line1; Line2 = [string]$line2 }
+}
+
 function Seed-UnresolvedComments {
   Checkout-MainSynced
   $branch = New-ScenarioBranch 'unresolved-comments'
   Introduce-PassingDocsChange 'unresolved-comments scenario'
+  $targets = Add-ReviewCommentTargets
   Commit-All 'docs: unresolved-comments scenario note' | Out-Null
   Push-Branch $branch
   Wait-CiOnBranch -Branch $branch -Expect success
@@ -697,7 +750,11 @@ function Seed-UnresolvedComments {
 ## Scenario
 CI green with 2 unresolved bot review threads - Address (2) when AI agent is enabled.
 '@
-  Invoke-PrActor -Action comment_threads -PrNumber $pr.number
+  Invoke-PrActor -Action comment_threads -PrNumber $pr.number `
+    -Comment1Path 'docs/scenario-notes.md' -Comment1Line $targets.Line1 `
+    -Comment1Body 'Please expand this bullet into a short explanation of the Ready scenario.' `
+    -Comment2Path 'docs/scenario-notes.md' -Comment2Line $targets.Line2 `
+    -Comment2Body 'Please expand this bullet into a short explanation of the Fix CI scenario.'
   return $pr
 }
 
@@ -706,6 +763,7 @@ function Seed-CiFailedAndComments {
   $branch = New-ScenarioBranch 'ci-failed-and-comments'
   Introduce-FailingTest
   Introduce-PassingDocsChange 'ci-failed-and-comments scenario'
+  $targets = Add-ReviewCommentTargets
   Commit-All 'test: CI failure plus review comments' | Out-Null
   Push-Branch $branch
   Wait-CiOnBranch -Branch $branch -Expect failure
@@ -713,7 +771,11 @@ function Seed-CiFailedAndComments {
 ## Scenario
 CI failed AND unresolved comments - Fix CI primary with Address comments dropdown.
 '@
-  Invoke-PrActor -Action comment_threads -PrNumber $pr.number
+  Invoke-PrActor -Action comment_threads -PrNumber $pr.number `
+    -Comment1Path 'docs/scenario-notes.md' -Comment1Line $targets.Line1 `
+    -Comment1Body 'Please expand this bullet into a short explanation of the Ready scenario.' `
+    -Comment2Path 'docs/scenario-notes.md' -Comment2Line $targets.Line2 `
+    -Comment2Body 'Please expand this bullet into a short explanation of the Fix CI scenario.'
   return $pr
 }
 
@@ -869,51 +931,65 @@ function Invoke-Seed {
 
 # ---------- status ----------
 
-function Get-PrGraphQlState([int]$Number) {
-  $query = @'
-query($owner:String!, $repo:String!, $number:Int!) {
-  repository(owner:$owner, name:$repo) {
-    pullRequest(number:$number) {
-      number
-      title
-      isDraft
-      mergeable
-      mergeStateStatus
-      reviewDecision
-      updatedAt
-      author { login }
-      reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) {
-        nodes { state author { login } }
-      }
-      reviewThreads(first: 50) {
-        totalCount
-        nodes { isResolved }
-      }
-      commits(last: 1) {
-        nodes {
-          commit {
-            oid
-            statusCheckRollup { state }
-            status { state contexts { state context } }
-          }
-        }
-      }
+function Get-CheckRollupFromStatusChecks($statusCheckRollup) {
+  if ($null -eq $statusCheckRollup) { return $null }
+  $items = @($statusCheckRollup)
+  if ($items.Count -eq 0) { return $null }
+  $states = @()
+  foreach ($item in $items) {
+    if ($null -eq $item) { continue }
+    if ($item.PSObject.Properties.Name -contains 'state' -and $item.state) {
+      $states += [string]$item.state
+    } elseif ($item.PSObject.Properties.Name -contains 'conclusion' -and $item.conclusion) {
+      $states += [string]$item.conclusion
+    } elseif ($item.PSObject.Properties.Name -contains 'status' -and $item.status -and $item.status -ne 'COMPLETED') {
+      $states += 'PENDING'
     }
   }
+  if ($states.Count -eq 0) { return $null }
+  $upper = @($states | ForEach-Object { $_.ToUpperInvariant() })
+  if ($upper -contains 'FAILURE' -or $upper -contains 'ERROR' -or $upper -contains 'CANCELLED' -or $upper -contains 'TIMED_OUT') {
+    return 'FAILURE'
+  }
+  if ($upper -contains 'PENDING' -or $upper -contains 'EXPECTED' -or $upper -contains 'QUEUED' -or $upper -contains 'IN_PROGRESS') {
+    return 'PENDING'
+  }
+  if ($upper -contains 'SUCCESS' -or $upper -contains 'NEUTRAL' -or $upper -contains 'SKIPPED') {
+    return 'SUCCESS'
+  }
+  return $upper[0]
 }
-'@
-  $tmpQ = [System.IO.Path]::GetTempFileName()
-  $tmpV = [System.IO.Path]::GetTempFileName()
-  try {
-    Set-Content -LiteralPath $tmpQ -Value $query -Encoding utf8
-    $vars = @{ owner = $Owner; repo = $Repo; number = $Number } | ConvertTo-Json -Compress
-    Set-Content -LiteralPath $tmpV -Value $vars -Encoding utf8
-    $raw = gh api graphql -F "query=@$tmpQ" -F "variables=@$tmpV"
-    if ($LASTEXITCODE -ne 0) { throw "graphql query failed for PR #$Number" }
-    $parsed = Get-Json $raw
-    return $parsed.data.repository.pullRequest
-  } finally {
-    Remove-Item -LiteralPath $tmpQ, $tmpV -Force -ErrorAction SilentlyContinue
+
+function Get-PrState([int]$Number) {
+  $raw = gh pr view $Number --repo $Script:FullName --json number,title,isDraft,mergeable,reviewDecision,statusCheckRollup,author,reviews,url
+  if ($LASTEXITCODE -ne 0) { throw "gh pr view failed for #$Number" }
+  $pr = Get-Json $raw
+
+  # Unresolved review threads via REST review comments grouped by in_reply_to.
+  $commentsRaw = gh api "repos/$Script:FullName/pulls/$Number/comments" --paginate
+  $comments = Get-JsonArray $commentsRaw
+  $roots = @()
+  foreach ($c in $comments) {
+    if ($null -eq $c) { continue }
+    $hasReplyTo = $c.PSObject.Properties.Name -contains 'in_reply_to_id'
+    if ($hasReplyTo -and $null -ne $c.in_reply_to_id -and [string]$c.in_reply_to_id -ne '') {
+      continue
+    }
+    $roots += $c
+  }
+  $unresolved = $roots.Count
+
+  $mergeState = gh api "repos/$Script:FullName/pulls/$Number" --jq .mergeable_state
+  return [pscustomobject]@{
+    number           = $pr.number
+    title            = $pr.title
+    isDraft          = [bool]$pr.isDraft
+    mergeable        = [string]$pr.mergeable
+    mergeStateStatus = [string]$mergeState
+    reviewDecision   = [string]$pr.reviewDecision
+    authorLogin      = [string]$pr.author.login
+    rollup           = Get-CheckRollupFromStatusChecks $pr.statusCheckRollup
+    unresolved       = [int]$unresolved
   }
 }
 
@@ -935,15 +1011,9 @@ function Invoke-Status {
       continue
     }
 
-    $pr = Get-PrGraphQlState -Number ([int]$prMeta.number)
-    $rollup = $null
-    if ($pr.commits.nodes -and $pr.commits.nodes.Count -gt 0 -and $pr.commits.nodes[0].commit.statusCheckRollup) {
-      $rollup = $pr.commits.nodes[0].commit.statusCheckRollup.state
-    }
-    $unresolved = 0
-    if ($pr.reviewThreads -and $pr.reviewThreads.nodes) {
-      $unresolved = @($pr.reviewThreads.nodes | Where-Object { $_.isResolved -eq $false }).Count
-    }
+    $pr = Get-PrState -Number ([int]$prMeta.number)
+    $rollup = $pr.rollup
+    $unresolved = $pr.unresolved
     $review = $pr.reviewDecision
     if ([string]::IsNullOrWhiteSpace($review)) { $review = 'NONE' }
 
@@ -988,20 +1058,20 @@ function Invoke-Status {
     }
 
     if ($def.Id -eq 'conflict') {
-      if ($pr.mergeable -ne 'CONFLICTING' -and $pr.mergeStateStatus -ne 'DIRTY') {
-        $ok = $false; $problems += "mergeable=$($pr.mergeable)/$($pr.mergeStateStatus) (want CONFLICTING)"
+      # gh mergeable: CONFLICTING | MERGEABLE | UNKNOWN ; mergeable_state: dirty|clean|...
+      if ($pr.mergeable -ne 'CONFLICTING' -and $pr.mergeStateStatus -ne 'dirty') {
+        $ok = $false; $problems += "mergeable=$($pr.mergeable)/$($pr.mergeStateStatus) (want CONFLICTING/dirty)"
       }
     }
 
     if ($def.Id -eq 'behind-main') {
-      if ($pr.mergeStateStatus -ne 'BEHIND' -and $pr.mergeStateStatus -ne 'UNSTABLE' -and $pr.mergeStateStatus -ne 'BLOCKED') {
-        # BEHIND is ideal; UNSTABLE/BLOCKED can appear when checks fail / reviews required
-        Write-WarnLine "$($def.Id): mergeStateStatus=$($pr.mergeStateStatus) (prefer BEHIND)"
+      if ($pr.mergeStateStatus -ne 'behind' -and $pr.mergeStateStatus -ne 'unstable' -and $pr.mergeStateStatus -ne 'blocked') {
+        Write-WarnLine "$($def.Id): mergeStateStatus=$($pr.mergeStateStatus) (prefer behind)"
       }
     }
 
     if ($def.Id -eq 'review-requested') {
-      if ($pr.author.login -eq $Script:ExpectedLogin) {
+      if ($pr.authorLogin -eq $Script:ExpectedLogin) {
         $ok = $false; $problems += 'author should be the Actions bot, not you'
       }
     }
