@@ -67,9 +67,8 @@ function Assert-GhLogin {
   return $login
 }
 
-function Invoke-Git {
-  param([Parameter(ValueFromRemainingArguments = $true)][string[]]$GitArgs)
-  # Write to the host stream so callers that assign function output do not capture git logs.
+function Invoke-Git([string[]]$GitArgs) {
+  # Pass args as an explicit array so flags like -D / --ff-only are not bound as PowerShell parameters.
   $prevEap = $ErrorActionPreference
   $code = 0
   try {
@@ -87,8 +86,7 @@ function Invoke-Git {
   }
 }
 
-function Invoke-Gh {
-  param([Parameter(ValueFromRemainingArguments = $true)][string[]]$GhArgs)
+function Invoke-Gh([string[]]$GhArgs) {
   $prevEap = $ErrorActionPreference
   $code = 0
   try {
@@ -204,9 +202,9 @@ function Ensure-CleanWorktree {
 }
 
 function Checkout-MainSynced {
-  Invoke-Git fetch origin
-  Invoke-Git checkout main
-  Invoke-Git pull --ff-only origin main
+  Invoke-Git @('fetch','origin')
+  Invoke-Git @('checkout','main')
+  Invoke-Git @('pull','--ff-only','origin','main')
 }
 
 function New-ScenarioBranch {
@@ -224,26 +222,26 @@ function New-ScenarioBranch {
     $ErrorActionPreference = $prevEap
   }
   if (-not [string]::IsNullOrWhiteSpace($local)) {
-    Invoke-Git branch -D $branch
+    Invoke-Git @('branch','-D',$branch)
   }
-  Invoke-Git checkout -B $branch $StartPoint
+  Invoke-Git @('checkout','-B',$branch,$StartPoint)
   # Avoid leaking any host-adjacent output into the caller's assignment.
   Write-Output $branch
 }
 
 function Commit-All([string]$Message) {
-  Invoke-Git add -A
+  Invoke-Git @('add','-A')
   $staged = & git -C $Script:RepoRoot diff --cached --name-only
   if ([string]::IsNullOrWhiteSpace($staged)) {
     Write-WarnLine "Nothing to commit for: $Message"
     return $false
   }
-  Invoke-Git commit -m $Message
+  Invoke-Git @('commit','-m',$Message)
   return $true
 }
 
 function Push-Branch([string]$Branch) {
-  Invoke-Git push -u origin $Branch --force-with-lease
+  Invoke-Git @('push','-u','origin',$Branch,'--force-with-lease')
 }
 
 function Open-Pr {
@@ -362,17 +360,17 @@ function Invoke-PrActor {
     [string]$Comment2Body = 'Consider documenting why TAX_RATE is 0.08 rather than reading it from env.'
   )
 
-  $args = @(
+  $wfArgs = @(
     'workflow', 'run', 'pr-actor.yml',
     '--repo', $Script:FullName,
     '-f', "action=$Action"
   )
-  if ($PrNumber) { $args += @('-f', "pr_number=$PrNumber") }
-  if ($Branch) { $args += @('-f', "branch=$Branch") }
-  if ($Title) { $args += @('-f', "title=$Title") }
-  if ($Body) { $args += @('-f', "body=$Body") }
-  if ($Reviewer) { $args += @('-f', "reviewer=$Reviewer") }
-  $args += @(
+  if ($PrNumber) { $wfArgs += @('-f', "pr_number=$PrNumber") }
+  if ($Branch) { $wfArgs += @('-f', "branch=$Branch") }
+  if ($Title) { $wfArgs += @('-f', "title=$Title") }
+  if ($Body) { $wfArgs += @('-f', "body=$Body") }
+  if ($Reviewer) { $wfArgs += @('-f', "reviewer=$Reviewer") }
+  $wfArgs += @(
     '-f', "comment1_path=$Comment1Path",
     '-f', "comment1_line=$Comment1Line",
     '-f', "comment1_body=$Comment1Body",
@@ -380,7 +378,7 @@ function Invoke-PrActor {
     '-f', "comment2_line=$Comment2Line",
     '-f', "comment2_body=$Comment2Body"
   )
-  Invoke-Gh @args
+  Invoke-Gh $wfArgs
   Wait-WorkflowRun -Workflow 'pr-actor.yml'
 }
 
@@ -399,7 +397,7 @@ function Set-CommitStatus {
   $tmp = [System.IO.Path]::GetTempFileName()
   try {
     Set-Content -LiteralPath $tmp -Value $body -Encoding utf8
-    Invoke-Gh api --method POST "repos/$Script:FullName/statuses/$Sha" --input $tmp
+    Invoke-Gh @('api', '--method', 'POST', "repos/$Script:FullName/statuses/$Sha", '--input', $tmp)
   } finally {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
   }
@@ -445,16 +443,16 @@ function Invoke-Setup {
 
   if (-not $exists) {
     Write-Step "Creating public repository $Script:FullName"
-    Invoke-Gh repo create $Script:FullName --public --description "Sandbox repo for testing the PR Pulse tray widget" --disable-wiki --disable-issues
+    Invoke-Gh @('repo', 'create', $Script:FullName, '--public', '--description', 'Sandbox repo for testing the PR Pulse tray widget', '--disable-wiki', '--disable-issues')
   } else {
     Write-Ok "Repository already exists"
   }
 
   if (-not (Test-Path -LiteralPath (Join-Path $Script:RepoRoot '.git'))) {
     Write-Step 'Initializing local git repository'
-    Invoke-Git init -b main
-    Invoke-Git config user.email 'sandbox@pr-pulse.local'
-    Invoke-Git config user.name 'PR Pulse Sandbox'
+    Invoke-Git @('init','-b','main')
+    Invoke-Git @('config','user.email','sandbox@pr-pulse.local')
+    Invoke-Git @('config','user.name','PR Pulse Sandbox')
   }
 
   $remoteOut = ''
@@ -468,9 +466,9 @@ function Invoke-Setup {
     $ErrorActionPreference = $prevEap
   }
   if ($remoteCode -ne 0 -or [string]::IsNullOrWhiteSpace($remoteOut) -or $remoteOut -match 'No such remote') {
-    Invoke-Git remote add origin "https://github.com/$Script:FullName.git"
+    Invoke-Git @('remote','add','origin',"https://github.com/$Script:FullName.git")
   } else {
-    Invoke-Git remote set-url origin "https://github.com/$Script:FullName.git"
+    Invoke-Git @('remote','set-url','origin',"https://github.com/$Script:FullName.git")
   }
 
   Write-Step 'Creating fixture-base commit'
@@ -488,7 +486,7 @@ Fixture notes for PR Pulse sandbox scenarios.
 "@
   }
 
-  Invoke-Git add -A
+  Invoke-Git @('add','-A')
   $hasCommit = $false
   $prevEap = $ErrorActionPreference
   try {
@@ -500,18 +498,18 @@ Fixture notes for PR Pulse sandbox scenarios.
   }
 
   if (-not $hasCommit) {
-    Invoke-Git commit -m 'chore: initial sandbox project'
+    Invoke-Git @('commit','-m','chore: initial sandbox project')
   } else {
     $pending = & git -C $Script:RepoRoot status --porcelain
     if (-not [string]::IsNullOrWhiteSpace($pending)) {
-      Invoke-Git commit -m 'chore: refresh sandbox project'
+      Invoke-Git @('commit','-m','chore: refresh sandbox project')
     }
   }
 
   # Tag current HEAD as fixture-base if missing
   $tagExists = & git -C $Script:RepoRoot tag --list $Script:FixtureTag
   if ([string]::IsNullOrWhiteSpace($tagExists)) {
-    Invoke-Git tag $Script:FixtureTag
+    Invoke-Git @('tag',$Script:FixtureTag)
     Write-Ok "Tagged $($Script:FixtureTag)"
   } else {
     Write-Ok "Tag $($Script:FixtureTag) already exists"
@@ -526,15 +524,15 @@ Fixture notes for PR Pulse sandbox scenarios.
   }
 
   Write-Step 'Pushing main and fixture-base tag'
-  Invoke-Git push -u origin main
-  Invoke-Git push origin $Script:FixtureTag --force
+  Invoke-Git @('push','-u','origin','main')
+  Invoke-Git @('push','origin',$Script:FixtureTag,'--force')
 
   Write-Step 'Configuring repository settings'
-  Invoke-Gh api --method PATCH "repos/$Script:FullName" -f allow_auto_merge=true -f delete_branch_on_merge=false -f allow_squash_merge=true | Out-Null
+  Invoke-Gh @('api', '--method', 'PATCH', "repos/$Script:FullName", '-f', 'allow_auto_merge=true', '-f', 'delete_branch_on_merge=false', '-f', 'allow_squash_merge=true') | Out-Null
   Write-Ok 'Enabled auto-merge (squash)'
 
-  Invoke-Gh api --method PUT "repos/$Script:FullName/actions/permissions" -F enabled=true -f allowed_actions=all | Out-Null
-  Invoke-Gh api --method PUT "repos/$Script:FullName/actions/permissions/workflow" -f default_workflow_permissions=write -F can_approve_pull_request_reviews=true | Out-Null
+  Invoke-Gh @('api', '--method', 'PUT', "repos/$Script:FullName/actions/permissions", '-F', 'enabled=true', '-f', 'allowed_actions=all') | Out-Null
+  Invoke-Gh @('api', '--method', 'PUT', "repos/$Script:FullName/actions/permissions/workflow", '-f', 'default_workflow_permissions=write', '-F', 'can_approve_pull_request_reviews=true') | Out-Null
   Write-Ok 'Allowed Actions to create and approve pull requests'
 
   if (-not $SkipRuleset) {
@@ -606,10 +604,10 @@ Fixture notes for PR Pulse sandbox scenarios.
       $utf8NoBom = New-Object System.Text.UTF8Encoding $false
       [System.IO.File]::WriteAllText($tmp, $json, $utf8NoBom)
       if ($null -ne $ruleset) {
-        Invoke-Gh api --method PUT "repos/$Script:FullName/rulesets/$($ruleset.id)" --input $tmp | Out-Null
+        Invoke-Gh @('api', '--method', 'PUT', "repos/$Script:FullName/rulesets/$($ruleset.id)", '--input', $tmp) | Out-Null
         Write-Ok "Updated ruleset main-protection ($($ruleset.id))"
       } else {
-        Invoke-Gh api --method POST "repos/$Script:FullName/rulesets" --input $tmp | Out-Null
+        Invoke-Gh @('api', '--method', 'POST', "repos/$Script:FullName/rulesets", '--input', $tmp) | Out-Null
         Write-Ok 'Created ruleset main-protection'
       }
     } finally {
@@ -1071,7 +1069,7 @@ function Invoke-Reset {
       continue
     }
     Write-Host "    Closing PR #$($pr.number) ($($pr.headRefName))"
-    Invoke-Gh pr close $pr.number --repo $Script:FullName --comment 'Closed by sandbox.ps1 reset'
+    Invoke-Gh @('pr', 'close', "$($pr.number)", '--repo', $Script:FullName, '--comment', 'Closed by sandbox.ps1 reset')
   }
 
   # Delete remote scenario branches (except stale unless included)
@@ -1082,7 +1080,7 @@ function Invoke-Reset {
     if ($id -eq 'stale' -and -not $IncludeStale) { continue }
     Write-Host "    Deleting remote branch $b"
     try {
-      Invoke-Gh api --method DELETE "repos/$Script:FullName/git/refs/heads/$b" | Out-Null
+      Invoke-Gh @('api', '--method', 'DELETE', "repos/$Script:FullName/git/refs/heads/$b") | Out-Null
     } catch {
       Write-WarnLine "Could not delete $b : $_"
     }
@@ -1096,9 +1094,9 @@ function Invoke-Reset {
     $id = $name -replace [regex]::Escape($Script:BranchPrefix), ''
     if ($id -eq 'stale' -and -not $IncludeStale) { continue }
     if ($name -eq ( & git -C $Script:RepoRoot rev-parse --abbrev-ref HEAD ).Trim()) {
-      Invoke-Git checkout main
+      Invoke-Git @('checkout','main')
     }
-    Invoke-Git branch -D $name
+    Invoke-Git @('branch','-D',$name)
   }
 
   Write-Step 'Re-seeding'
