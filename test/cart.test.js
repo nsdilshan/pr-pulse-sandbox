@@ -68,9 +68,8 @@ describe('Cart', () => {
     assert.equal(cart.itemCount(), 0);
   });
   it('sandbox intentional failure - free shipping math', () => {
-    // Intentionally wrong expectation so CI fails for PR Pulse Fix CI scenarios.
     const cart = new Cart();
     cart.addItem({ id: 'sku-b', name: 'Gadget', unitPriceCents: 1000 }, 1);
-    assert.equal(cart.shippingCents(), 0, 'sandbox intentional failure');
+    assert.equal(cart.shippingCents(), SHIPPING_FEE_CENTS);
   });
 });
