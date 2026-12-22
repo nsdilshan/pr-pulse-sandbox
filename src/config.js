@@ -1,6 +1,7 @@
 'use strict';
 
 /** Tax rate applied to subtotal (exclusive). */
+// CONFLICT_MARKER: main-line
 const TAX_RATE = 0.08;
 
 /** Free-shipping threshold in cents. */
