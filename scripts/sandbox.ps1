@@ -114,13 +114,14 @@ function Get-Json {
 
 function Get-JsonArray {
   param([AllowNull()][object]$Text)
-  if ($null -eq $Text) { return @() }
+  if ($null -eq $Text) { return , @() }
   $raw = if ($Text -is [string]) { $Text.Trim() } else { ([string]$Text).Trim() }
   # PS 5.1: ConvertFrom-Json '[]' returns $null; @( $null ) looks like a 1-element array.
-  if ([string]::IsNullOrWhiteSpace($raw) -or $raw -eq '[]') { return @() }
+  if ([string]::IsNullOrWhiteSpace($raw) -or $raw -eq '[]') { return , @() }
   $parsed = Get-Json $raw
-  if ($null -eq $parsed) { return @() }
-  return @($parsed)
+  if ($null -eq $parsed) { return , @() }
+  # Unary comma prevents PowerShell from unrolling a single-element array on return.
+  return , @($parsed)
 }
 
 function Get-OpenScenarioPrs {
