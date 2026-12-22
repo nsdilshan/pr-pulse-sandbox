@@ -524,48 +524,49 @@ Fixture notes for PR Pulse sandbox scenarios.
         break
       }
     }
-    $rulesetBody = @{
-      name        = 'main-protection'
-      target      = 'branch'
-      enforcement = 'active'
-      conditions  = @{
-        ref_name = @{
-          include = @('refs/heads/main')
-          exclude = @()
-        }
-      }
-      rules       = @(
-        @{
-          type       = 'pull_request'
-          parameters = @{
-            required_approving_review_count   = 1
-            dismiss_stale_reviews_on_push     = $false
-            require_code_owner_review         = $false
-            require_last_push_approval        = $false
-            required_review_thread_resolution = $false
-          }
-        }
-        @{
-          type       = 'required_status_checks'
-          parameters = @{
-            strict_required_status_checks_policy = $true
-            do_not_enforce_on_create             = $false
-            required_status_checks               = @(
-              @{ context = 'lint' }
-              @{ context = 'test' }
-              @{ context = 'build' }
-            )
-          }
-        }
-      )
+    # Hand-written JSON avoids PowerShell 5.1 ConvertTo-Json boolean/array quirks.
+    $json = @'
+{
+  "name": "main-protection",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/heads/main"],
+      "exclude": []
     }
+  },
+  "rules": [
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": false,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": true,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          { "context": "lint" },
+          { "context": "test" },
+          { "context": "build" }
+        ]
+      }
+    }
+  ]
+}
+'@
 
     $tmp = [System.IO.Path]::GetTempFileName()
     try {
-      # ConvertTo-Json depth for nested rules
-      $json = $rulesetBody | ConvertTo-Json -Depth 10
-      # PowerShell 5.1 may lowercase booleans incorrectly in some cases; ensure true/false
-      Set-Content -LiteralPath $tmp -Value $json -Encoding utf8
+      $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+      [System.IO.File]::WriteAllText($tmp, $json, $utf8NoBom)
       if ($null -ne $ruleset) {
         Invoke-Gh api --method PUT "repos/$Script:FullName/rulesets/$($ruleset.id)" --input $tmp | Out-Null
         Write-Ok "Updated ruleset main-protection ($($ruleset.id))"
