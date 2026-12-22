@@ -241,7 +241,8 @@ function Commit-All([string]$Message) {
 }
 
 function Push-Branch([string]$Branch) {
-  Invoke-Git @('push','-u','origin',$Branch,'--force-with-lease')
+  # Scenario branches are disposable fixtures; force push is intentional on re-seed.
+  Invoke-Git @('push','-u','origin',$Branch,'--force')
 }
 
 function Open-Pr {
